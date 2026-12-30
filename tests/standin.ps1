@@ -108,7 +108,7 @@ function Get-VM { [CmdletBinding()] param($ComputerName) if ($Sim.Kind -eq 'old'
         1..3 | ForEach-Object { [pscustomobject]@{ MemoryAssigned = 0; MemoryStartup = 8GB; NetworkAdapters = @([pscustomobject]@{ SwitchName = 'ConvergedSwitch(mgmt)'; VlanSetting = [pscustomobject]@{ OperationMode = 'Access'; AccessVlanId = 100 + $_ }; IsolationSetting = [pscustomobject]@{ IsolationMode = 'None' } }) } } }
     elseif ($Sim.Vms) { 1..$Sim.Vms } }
 function Get-VMNetworkAdapter { [CmdletBinding()] param([switch]$ManagementOS) if ($Sim.Virtual) { [pscustomobject]@{ MacAddress = ($Sim.Virtual.Mac -replace '-', ''); IsolationSetting = [pscustomobject]@{ IsolationMode = 'None' }; VlanSetting = [pscustomobject]@{ OperationMode = 'Untagged' } } } }
-function Get-NetIntent { if ($Sim.Intents -ne 'yes') { throw 'no intents' }
+function Get-NetIntent { if ($Sim.Intents -eq 'one') { return [pscustomobject]@{ IntentName = 'all'; IsManagementIntentSet = $true; IsComputeIntentSet = $true; IsStorageIntentSet = $true; NetAdapterNamesAsList = @('pNIC01', 'pNIC02', 'SMB01', 'SMB02'); StorageVLANs = @(711, 712); ManagementVLAN = $null } }; if ($Sim.Intents -ne 'yes') { throw 'no intents' }
     [pscustomobject]@{ IntentName = 'mgmt'; IsManagementIntentSet = $true; IsComputeIntentSet = $true; IsStorageIntentSet = $false; NetAdapterNamesAsList = @('pNIC01', 'pNIC02'); StorageVLANs = @(); ManagementVLAN = $(if ($Sim.MgmtVlan) { $Sim.MgmtVlan }) }
     [pscustomobject]@{ IntentName = 'storage'; IsManagementIntentSet = $false; IsComputeIntentSet = $false; IsStorageIntentSet = $true; NetAdapterNamesAsList = @('SMB01', 'SMB02'); StorageVLANs = @(711, 712); ManagementVLAN = $null } }
 function Get-Cluster { [pscustomobject]@{ Name = $Sim.Cluster } }
@@ -127,7 +127,7 @@ function Get-Disk { [CmdletBinding()] param($Number) foreach ($d in $Sim.Drives)
         [pscustomobject]@{ Number = [int]$d.Id; Size = [double]$d.Size; FriendlyName = $d.Model; PartitionStyle = $d.Style; NumberOfPartitions = $d.Parts; IsBoot = $d.Boot; IsSystem = $d.Boot; IsOffline = $true; IsReadOnly = $true } } }
 function Get-Command { [CmdletBinding()] param($Name) if ($Name -eq 'Invoke-AzStackHciArcInitialization') { if ($Sim.ArcCommand) { [pscustomobject]@{ Name = $Name; Parameters = $(if ($Sim.NoSwitch) { @{ TenantId = 1 } } else { @{ TenantId = 1; TargetSolutionVersion = 1 } }) } }; return }; Microsoft.PowerShell.Core\Get-Command @PSBoundParameters }
 function Get-ArcBootstrapStatus { [pscustomobject]@{ Response = [pscustomobject]@{ Status = $(if ($Sim.Boot) { $Sim.Boot } else { 'InProgress' }) } } }
-function Get-SolutionUpdateEnvironment { if ($Sim.Solution) { [pscustomobject]@{ CurrentVersion = $Sim.Solution } } else { throw 'no update service' } }
+function Get-SolutionUpdateEnvironment { if ($Sim.Solution) { [pscustomobject]@{ CurrentVersion = $Sim.Solution; State = $(if ($Sim.UpdateState) { $Sim.UpdateState } else { 'UpdateAvailable' }); CurrentSbeVersion = $(if ($null -ne $Sim.Sbe) { $Sim.Sbe } else { '5.0.2606.1510' }) } } else { throw 'no update service' } }
 # these two functions of the script start a program or ask the domain: here they answer from the made-up server
 function Get-ArcAgent { if ($Sim.Arc) { [pscustomobject]@{ status = $Sim.Arc; subscriptionId = $Sim.ArcPlace[0]; resourceGroup = $Sim.ArcPlace[1]; location = $Sim.ArcPlace[2] } } }
 function Get-DomainAccount([string]$Name) { if ($Sim.DomainNames -eq 'none') { return 'unknown' }; if ($Sim.DomainNames -contains $Name) { 'yes' } else { 'no' } }
@@ -170,7 +170,9 @@ if ($bare.Count) { "GUARD: no stand-in for $($bare -join ', ')"; exit 2 }
 $script:Bad = 0; $script:Good = 0; $script:Wide = @()
 function Test-That([string]$What, $Is) { if ($Is) { $script:Good++ } else { $script:Bad++; [Console]::WriteLine("  FAILED: $What"); if (-not $Show) { [Console]::WriteLine((@($Sim.Screen | Microsoft.PowerShell.Utility\Select-Object -Last 14) -join "`n")); [Console]::WriteLine("  log: $($Sim.Log -join ' | ')") } } }
 # runs one part with these answers; what it refuses comes back as text
-function Invoke-Case([int]$No, [string[]]$Answers = @()) {
+function Invoke-Case([int]$No, [string[]]$Answers = @(), [switch]$AsTyped) {
+    # without saved settings, part 1 first asks whether a NEW cluster is meant: the cases of a new cluster say yes
+    if ($No -eq 1 -and -not $AsTyped -and -not (Test-Path $SavedFile)) { $Answers = @('yes') + $Answers }
     $Sim.Answers.Clear(); foreach ($a in $Answers) { $Sim.Answers.Enqueue($a) }
     $Sim.Screen = @(); $Sim.Shown = @(); $Sim.Log = @(); $Sim.Asked = 0
     $env:COMPUTERNAME = $Sim.Name
@@ -421,86 +423,7 @@ if (-not $Only -or $Only -eq '5') {
     $null = New-Plan (@($goodAnswers[0..2]) + '' + $goodAnswers[4..9]) { $Sim.Proxy = 'http://proxy.corp.example:8080' }
     New-Prepared; $said = Invoke-Case 6 @('yes'); Test-That "with a proxy and without a name for the cluster nothing is registered ($said)" ($said -match 'a proxy but no name for the new cluster' -and -not ($Sim.Log -match '^arc'))
 }
-if (-not $Only -or $Only -eq '7') {
-    'a node that is installed again'
-    $tag = '7TAG123'
-    function Remove-Saved { foreach ($f in $SavedFile, $PlanFile) { if (Microsoft.PowerShell.Management\Test-Path $f) { Microsoft.PowerShell.Management\Remove-Item $f } } }
-    # the server before it is installed again: too new for the cluster, with its names and its fixed address
-    function New-Before([scriptblock]$Change = {}) {
-        New-Machine 'new'; $Sim.Name = 'NODE04'; $Sim.Pending = 'NODE04'; $Sim.Serial = $tag; $Sim.Ubr = 33438; $Sim.Model = 'AX-650'
-        $names = @{ 11 = 'pNIC01'; 12 = 'pNIC02'; 13 = 'SMB01'; 14 = 'SMB02' }
-        foreach ($p in $Sim.Ports) { if ($names[$p.Index]) { $p.Name = $names[$p.Index]; $p.Status = 'Up'; $p.Dhcp = 'Disabled' } }
-        (Get-FakePort 11).Ips = @('10.20.30.14/24 Manual'); (Get-FakePort 11).Vlan = 30; & $Change }
-    function Invoke-SaveCase { $Sim.Screen = @(); $Sim.Log = @(); $env:COMPUTERNAME = $Sim.Name; try { Invoke-Save; '' } catch { "$($_.Exception.Message)" } }
-    function New-RebuildPlan([scriptblock]$Before = {}, [scriptblock]$Change = {}, [string[]]$Answers = @('yes', 'yes', '', '', '', '')) {
-        Remove-Saved; New-Before $Before; $said = Invoke-SaveCase; if ($said) { throw "save refused: $said" }
-        New-Machine 'old'; $Sim.Build = 26100; $Sim.Ubr = 32995; $Sim.Solution = '12.2606.1003.205'; & $Change; return (Invoke-Case 1 $Answers) }
-    # the same server after the installation: the build of the image, other port names, DHCP
-    function New-After([scriptblock]$Change = {}) { New-Machine 'new'; $Sim.Serial = $tag; $Sim.Ubr = 32230; $Sim.UbrAfter = 32995; $Sim.Model = 'AX-650'; $Sim.Boot = 'NotStarted'; $Sim.BootAfter = 'Succeeded'; & $Change }
-    function New-AfterPrepared([scriptblock]$Change = {}) { New-After; $said = Invoke-Case 3 @('', 'yes', ''); if ($said) { throw "part 3 refused: $said" }; & $Change }
-
-    Remove-Saved; New-Before; $said = Invoke-SaveCase; $saved = Get-Content $SavedFile -Raw | ConvertFrom-Json
-    Test-That "the settings are saved ($said)" ("$said" -eq '' -and $saved.name -eq 'NODE04' -and $saved.serial -eq $tag -and $saved.build -eq '10.0.26100.33438' -and $saved.address -eq '10.20.30.14' -and $saved.prefix -eq 24 -and $saved.vlan -eq 30 -and $saved.gateway -eq '10.20.30.1' -and @($saved.ports).Count -eq 4)
-    Test-That 'saving changes nothing' ($Sim.Log.Count -eq 0)
-    New-Before { $Sim.ClusSvc = 'Running' }; Test-That 'a node that is in a cluster is refused' ((Invoke-SaveCase) -match 'Repair-Server')
-    New-Before { $Sim.Routes = @() }; Test-That 'a server without a gateway is refused' ((Invoke-SaveCase) -match 'no default gateway')
-
-    $said = New-RebuildPlan; $plan = Get-Content $PlanFile -Raw | ConvertFrom-Json
-    Test-That "part 1 takes the saved settings and the version of the cluster ($said)" ("$said" -eq '' -and $plan.mode -eq 'rebuild' -and $plan.target.solution -eq '12.2606.1003.205' -and $plan.target.build -eq '10.0.26100.32995' -and $plan.new.name -eq 'NODE04' -and $plan.new.address -eq '10.20.30.14' -and $plan.new.vlan -eq 30 -and $plan.new.group -eq 'rg-oldcl' -and $plan.new.cluster -eq 'OLDCL')
-    Test-That 'part 1 changes nothing and names the Dell image' ($Sim.Log.Count -eq 0 -and (Test-Screen 'driverid=W2JYX') -and (Test-Screen 'delete the old entry of NODE04'))
-    Test-That 'the ports keep their names and get their roles' ((@($plan.ports | ForEach-Object { $_.name }) -join ',') -eq 'pNIC01,pNIC02,SMB01,SMB02' -and @($plan.ports | Where-Object { $_.name -eq 'SMB01' })[0].roles -contains 'Storage')
-    $said = New-RebuildPlan { $Sim.Name = 'NODE02' }; Test-That "a name that is in the cluster is refused ($said)" ($said -match 'is a node of this cluster already')
-    $said = New-RebuildPlan { (Get-FakePort 11).Ips = @('10.20.30.20/24 Manual') }; Test-That "an address of the cluster is refused ($said)" ($said -match 'belongs to the current cluster')
-    $said = New-RebuildPlan { (Get-FakePort 11).Ips = @('10.99.0.4/24 Manual') }; Test-That "an address of another network is refused ($said)" ($said -match 'not in the management network')
-    $said = New-RebuildPlan { (Get-FakePort 13).Name = 'Ethernet 9' }; $plan = Get-Content $PlanFile -Raw | ConvertFrom-Json
-    Test-That "port names that the cluster does not know: those of the cluster are taken ($said)" ((Test-Screen 'no port called SMB01') -and @($plan.ports | ForEach-Object { $_.name }) -contains 'SMB01')
-    $said = New-RebuildPlan {} { $Sim.Solution = '' } @('yes', 'yes', 'newest', '12.2606.1003.205', '', '', '', ''); $plan = Get-Content $PlanFile -Raw | ConvertFrom-Json
-    Test-That "a version that cannot be read is asked, never guessed ($said)" ("$said" -eq '' -and $plan.target.solution -eq '12.2606.1003.205')
-    $said = New-RebuildPlan { $Sim.Model = 'PowerEdge R650' }; Test-That 'a model without a Dell image gets the image of Microsoft' ((Test-Screen 'aka.ms/hcireleaseimage/2606') -and -not (Test-Screen 'driverid='))
-    $said = New-RebuildPlan {} {} (@('no') + $goodAnswers); $plan = Get-Content $PlanFile -Raw | ConvertFrom-Json
-    Test-That "a file that was left over does not decide: with no it is a new cluster ($said)" ("$said" -eq '' -and "$($plan.mode)" -eq '' -and $plan.new.cluster -eq 'NEWCL' -and (Test-Screen 'service tag 7TAG123') -and (Test-Screen 'NextNode-Portal-Values'))
-    $null = New-RebuildPlan; New-Machine 'old'; $said = Invoke-Case 1 (@('no') + $goodAnswers); $plan = Get-Content $PlanFile -Raw | ConvertFrom-Json
-    Test-That "the answers of a rebuild are not proposed for a new cluster ($said)" ("$said" -eq '' -and $plan.new.group -eq 'rg-newcl')
-    $said = New-RebuildPlan {} { $Sim.DomainNames = @('NODE04') }; Test-That "an old account in the domain is said ($said)" ("$said" -eq '' -and (Test-Screen 'computer account NODE04 already'))
-    $said = New-RebuildPlan {} { $Sim.DomainNames = 'none' }; Test-That "a domain that does not answer is said ($said)" ("$said" -eq '' -and (Test-Screen 'could not be asked for a computer account'))
-    foreach ($pair in @('AX-760', '5C7XG'), @('PowerEdge R660', '5C7XG'), @('AX-4510c', '5C7XG'), @('AX-770', '0TDCJ'), @('AX-7525', 'P59GW'), @('AX-740xd', 'F0X07'), @('PowerEdge R7600', ''), @('ProLiant', '')) {
-        $link = Get-DellImage $pair[0] '12.2606.1003.205'; Test-That "the image for $($pair[0])" ($(if ($pair[1]) { $link -like "*driverid=$($pair[1])" } else { $link -eq '' })) }
-    Test-That 'no Dell image of 2606 for a cluster that is newer or older' ((Get-DellImage 'AX-760' '12.2610.1004.54') -eq '' -and (Get-DellImage 'AX-760' '12.2603.1002.15') -eq '')
-    Test-That 'builds are compared as numbers' ((Compare-Build '10.0.26100.9999' '10.0.26100.32995') -eq -1 -and (Compare-Build '10.0.26100.33438' '10.0.26100.32995') -eq 1 -and (Compare-Build '10.0.26100.32995' '10.0.26100.32995') -eq 0)
-
-    $null = New-RebuildPlan
-    New-After; $said = Invoke-Case 3 @('', 'yes', '')
-    Test-That "part 3 gives name, address, VLAN and port names back ($said)" ("$said" -eq '' -and $Sim.Name -eq 'NODE04' -and (Get-FakePort 11).Name -eq 'pNIC01' -and (Get-FakePort 11).Vlan -eq 30 -and (Get-FakePort 11).Ips -contains '10.20.30.14/24 Manual' -and (Get-FakePort 13).Name -eq 'SMB01')
-    New-After { $Sim.Serial = 'OTHER' }; Test-That 'another server is refused' ((Invoke-Case 3 @('', 'yes', '')) -match 'service tag is OTHER' -and $Sim.Log.Count -eq 0)
-    New-AfterPrepared; $null = Invoke-Case 4 @($tag); $said = Invoke-Case 5
-    Test-That "part 5: an older image is right ($said)" (-not (Test-Screen '^  CHECK') -and (Test-Screen 'part 6 brings it there'))
-    New-AfterPrepared { $Sim.Ubr = 33438 }; $null = Invoke-Case 5; Test-That 'part 5 finds a system that is too new' (Test-Screen 'CHECK +System not newer than the cluster')
-    New-AfterPrepared { $Sim.Ubr = 33438 }; $said = Invoke-Case 6 @('yes'); Test-That "part 6 does not register a system that is too new ($said)" ($said -match 'newer than the cluster' -and -not ($Sim.Log -match '^arc'))
-    New-AfterPrepared { $Sim.NoSwitch = $true }; $said = Invoke-Case 6 @('yes'); Test-That "part 6 never registers without a fixed version ($said)" ($said -match 'takes no TargetSolutionVersion' -and -not ($Sim.Log -match '^arc'))
-    New-AfterPrepared; $said = Invoke-Case 6 @('yes')
-    Test-That "the version of the cluster goes to Microsoft's command ($said)" ("$said" -eq '' -and $Sim.Log -contains 'target=12.2606.1003.205' -and ($Sim.Log -join '|') -match 'rg-oldcl eastus' -and (Test-Screen 'the same as in the cluster') -and (Test-Screen "Add-Server -Name 'NODE04' -HostIpv4 '10.20.30.14'"))
-    New-AfterPrepared { $Sim.UbrAfter = 33438 }; $said = Invoke-Case 6 @('yes'); Test-That "a system that became too new is said ($said)" ($said -match 'Do not run Add-Server' -and -not (Test-Screen 'NEXT: add the node'))
-    New-AfterPrepared { $Sim.UbrAfter = 0; $Sim.BootAfter = 'InProgress' }; $said = Invoke-Case 6 @('yes'); Test-That "an update that is not finished: no Add-Server yet ($said)" ((Test-Screen 'Do not run Add-Server yet') -and -not (Test-Screen 'NEXT: add the node'))
-    $Sim.Boot = 'InProgress'; $said = Invoke-Case 6 @(''); Test-That "while the update works, Enter starts nothing ($said)" (-not ($Sim.Log -match '^arc') -and (Test-Screen 'still at work') -and -not (Test-Screen 'NEXT: add the node'))
-    $Sim.UbrAfter = 32995; $Sim.BootAfter = 'Succeeded'; $said = Invoke-Case 6 @('yes'); Test-That "after the restart it is started once more, with the version ($said)" ($Sim.Log -contains 'target=12.2606.1003.205' -and (Test-Screen 'NEXT: add the node'))
-    $said = Invoke-Case 6; Test-That 'a finished node is not registered again' (-not ($Sim.Log -match '^arc') -and (Test-Screen 'NEXT: add the node'))
-    $Sim.Boot = 'Failed'; $Sim.BootAfter = 'Failed'; $said = Invoke-Case 6 @('yes'); Test-That "a failed registration is never called ready ($said)" ((Test-Screen 'registration says: Failed') -and (Test-Screen 'Waiting does not help') -and -not (Test-Screen 'NEXT: add the node'))
-    New-AfterPrepared { $Sim.UbrAfter = 0 }; $said = Invoke-Case 6 @('yes'); Test-That "a version that was not reached is said ($said)" ((Test-Screen 'Waiting does not help') -and -not (Test-Screen 'NEXT: add the node'))
-    New-AfterPrepared { (Get-FakePort 13).Name = 'Ethernet 3' }; $null = Invoke-Case 5; Test-That 'part 5 finds a port name that the cluster does not know' (Test-Screen 'CHECK +Port names fit the cluster +no port is called SMB01')
-    $said = Invoke-Case 6 @('yes'); Test-That "part 6 does not register wrong port names ($said)" ($said -match 'no port is called SMB01' -and -not ($Sim.Log -match '^arc'))
-    New-AfterPrepared { (Get-FakePort 11).Vlan = 0 }; $said = Invoke-Case 6 @('yes'); Test-That "part 6 does not register a wrong VLAN ($said)" ($said -match 'VLAN 0, planned is 30' -and -not ($Sim.Log -match '^arc'))
-    New-AfterPrepared { $Sim.ArcCommand = $false }; $null = Invoke-Case 5; Test-That 'a command that is only late asks for no other image' ((Test-Screen 'CHECK +Command for Azure Arc') -and -not (Test-Screen 'takes no TargetSolutionVersion'))
-    New-Before; $said = Invoke-SaveCase; Test-That "saved settings are not written over ($said)" ($said -match 'not written over')
-    $said = New-RebuildPlan {} {} @('yes', 'no'); Test-That "a node that was added in part is not built again this way ($said)" ($said -match 'Repair-Server')
-    $said = New-RebuildPlan {} { $Sim.Solution = '11.2510.1002.93' }; Test-That "a cluster on version 11 is refused before the installation ($said)" ($said -match 'Update the cluster first')
-    $said = New-RebuildPlan {} { $Sim.Intents = 'no' }; Test-That "without the intents of the cluster there is no plan ($said)" ($said -match 'intents of the cluster could not be read')
-    $null = New-RebuildPlan
-    New-AfterPrepared; $said = Invoke-Case 6 @('no'); Test-That 'without yes nothing is registered (rebuild)' (-not ($Sim.Log -match '^arc'))
-    $null = New-RebuildPlan {} { $Sim.Proxy = 'http://proxy.corp.example:8080' }
-    New-AfterPrepared; $null = Invoke-Case 6 @('yes'); Test-That 'the proxy exceptions name every node of the cluster' (($Sim.Log -join '|') -match 'OLDCL,10.20.30.\*,NODE01,NODE02,NODE03')
-    Test-That 'no line is wider than the window' (@($script:Wide | Where-Object { $_ -notmatch 'https://' }).Count -eq 0)
-    Remove-Saved; $null = New-Plan; New-Prepared; $null = Invoke-Case 6 @('yes'); Test-That 'a new cluster is registered as before, without a version' (-not ($Sim.Log -match '^target='))
-}
+if (-not $Only -or $Only -eq '7') { . (Join-Path $PSScriptRoot 'rebuild.ps1') }
 $env:COMPUTERNAME = $realName
 "$script:Good checks passed, $script:Bad failed"
 if ($script:Bad) { exit 1 }

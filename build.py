@@ -16,12 +16,12 @@ import pathlib
 import re
 import sys
 
-VERSION, DATE, TESTS = "1.1.0", "30 December 2026", "215"
+VERSION, DATE, TESTS = "1.1.1", "31 December 2026", "224"
 REPO = "https://github.com/gusitde/azure-local-next-node"
 RELEASE = REPO + "/releases/latest/download"
 HERE = pathlib.Path(__file__).resolve().parent
 SRC = HERE / "src"
-PARTS = ["00-head", "01-part1", "01a-rebuild", "02-part2", "03-part3", "04-part4", "05-part5", "06-part6", "07-start"]
+PARTS = ["00-head", "01-part1", "01a-save", "01b-rebuild", "02-part2", "03-part3", "04-part4", "05-part5", "06-part6", "06a-rebuild", "07-start"]
 KINDS = {"read": "Reads only", "change": "Changes the new node", "erase": "Erases drives", "azure": "Registers in Azure"}
 
 
@@ -181,7 +181,8 @@ def blocks(text, script):
             mark = "ul" if line.startswith("- ") else "ol"
             end = next((k for k in range(i, len(lines)) if not re.match(r"(- |\d+\. )", lines[k])), len(lines))
             items = "".join(f"<li>{inline(re.sub(r'^(- |[0-9]+[.] )', '', item))}</li>" for item in lines[i:end])
-            out.append(f"<{mark}>{items}</{mark}>")
+            first = "" if mark == "ul" or line.startswith("1. ") else f' start="{line.split(".")[0]}"'
+            out.append(f"<{mark}{first}>{items}</{mark}>")
             i = end
         elif line.startswith("{{"):
             name, _, value = line.strip("{}").partition(" ")

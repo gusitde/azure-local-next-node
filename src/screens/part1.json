@@ -146,6 +146,11 @@
     },
     {
         "color":  "",
+        "text":  "  ? Will the new node be the first one of a NEW cluster? Type yes to go on: ",
+        "typed":  "yes"
+    },
+    {
+        "color":  "",
         "text":  "",
         "typed":  null
     },

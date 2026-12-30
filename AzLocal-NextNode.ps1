@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 #Requires -RunAsAdministrator
 <#
-  AzLocal-NextNode.ps1                                                           version 1.1.0, 30 December 2026
+  AzLocal-NextNode.ps1                                                           version 1.1.1, 31 December 2026
 
   WHAT IT IS FOR
   You run an Azure Local cluster. Another server, with a fresh installation of Azure Local, becomes the first node of
@@ -637,15 +637,16 @@ function Invoke-Part1 {
 }
 #endregion
 
-#region REBUILD: A NODE THAT IS INSTALLED AGAIN AND GOES BACK INTO THE CURRENT CLUSTER =================================
-# When      the system of a server is newer than the cluster, Add-Server refuses it. It is installed again from an older image
-# -Save     runs on that server BEFORE it is installed again. It changes nothing and writes NextNode-Saved.json
-# Part 1    finds this file in its folder, asks whether it is meant, and takes the saved settings into the plan
-# Part 6    then passes the solution version of the cluster to Microsoft's command. Every image needs one update at the
-#           registration; without a version that update goes to a newer one than the cluster has
+#region SAVE: THE SETTINGS OF A NODE THAT IS INSTALLED AGAIN ===========================================================
+# Runs on   the server that will be installed again, BEFORE it is installed
+# Changes   nothing. It writes NextNode-Saved.json
+# Why       when the system of a server is newer than the cluster, Add-Server refuses it. It is installed again from an older
+#           image, and goes back into the CURRENT cluster with its name, its address and the names of its ports
+# After it  part 1 finds the file in its folder and asks whether it is meant
 
 $SavedFile = Join-Path $Folder 'NextNode-Saved.json'
 
+# Is this the plan of a node that goes back into the current cluster?
 function Test-Rebuild($Plan) { return ("$($Plan.mode)" -eq 'rebuild') }
 
 # The build of the system with its last update, such as 10.0.26100.32995.
@@ -660,6 +661,72 @@ function Compare-Build([string]$One, [string]$Two) {
     foreach ($i in 0..3) { if ($a[$i] -lt $b[$i]) { return -1 }; if ($a[$i] -gt $b[$i]) { return 1 } }
     return 0
 }
+
+# The management port of this server and its network: the port with the default gateway. It must have exactly one address.
+function Get-OwnNetwork($Ports) {
+    $route = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' @Quiet | Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric })[0]
+    if (-not $route) { throw 'this server has no default gateway, so its management port cannot be told' }
+    $main = @($Ports | Where-Object { $_.Index -eq $route.InterfaceIndex })[0]
+    if (-not $main) { throw 'the default gateway is not on a physical network port. Please ask us' }
+    $own = @(Get-NetIPAddress -InterfaceIndex $main.Index -AddressFamily IPv4 @Quiet)
+    if ($own.Count -ne 1) { throw "the port $($main.Name) has $($own.Count) addresses, and exactly one is expected. Please ask us" }
+    if ("$($own[0].PrefixOrigin)" -eq 'Dhcp') { Write-Note 'The address came by DHCP. It will be set as a fixed address.' }
+    $dns = @((Get-DnsClientServerAddress -InterfaceIndex $main.Index -AddressFamily IPv4).ServerAddresses | ForEach-Object { "$_" })
+    return New-Row ([ordered]@{ port = $main.Name; vlan = [int]$main.Vlan; address = "$($own[0].IPAddress)"
+        prefix = [int]$own[0].PrefixLength; gateway = "$($route.NextHop)"; dns = $dns })
+}
+
+# Everything that is kept of this server. It holds no password.
+function Read-OwnSettings {
+    $ports = @(Get-PortList)
+    $net = Get-OwnNetwork $ports
+    $time = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters' @Quiet
+    $azure = Read-OldAzure
+    $kept = @($ports | ForEach-Object { New-Row ([ordered]@{ name = $_.Name; card = $_.Card; chip = $_.Chip; place = $_.Place; mac = $_.Mac
+                link = $_.Link; speed = $_.Speed; vlan = $_.Vlan; maker = $_.Maker; driver = $_.Driver; roles = @() }) })
+    return New-Row ([ordered]@{ about = 'Settings of a node before it is installed again. It holds no password.'; written = Get-Stamp
+        name = $env:COMPUTERNAME; serial = "$((Get-CimInstance Win32_BIOS).SerialNumber)".Trim()
+        model = "$((Get-CimInstance Win32_ComputerSystem).Model)".Trim(); build = Get-SystemBuild
+        address = $net.address; prefix = $net.prefix; gateway = $net.gateway; dns = @($net.dns); vlan = $net.vlan; mainPort = $net.port
+        zone = "$((Get-TimeZone).Id)"; timeServers = "$($time.NtpServer)"; proxy = $azure.proxy; azure = $azure; ports = $kept
+        drives = @(Get-DataDrives | Select-Object Disk, Size, Media, Bus, Model, Content) })
+}
+
+function Show-Saved($Saved) {
+    Write-Say "Name, tag     $($Saved.name), $($Saved.serial), $($Saved.model)"
+    Write-Say "System        $($Saved.build)"
+    Write-Say "Network       $($Saved.address)/$($Saved.prefix) on $($Saved.mainPort), VLAN $($Saved.vlan), gateway $($Saved.gateway)"
+    Write-Say "DNS, proxy    $(@($Saved.dns) -join ', '); $(if ($Saved.proxy) { $Saved.proxy } else { 'no proxy' })"
+    Write-Rows @($Saved.ports | Select-Object name, mac, vlan, speed, driver, card)
+    Write-Head 'Saved. Nothing was changed.'
+    Write-Ok "The file is $SavedFile"
+    Write-Note 'The new installation erases this server. Copy the whole folder to a node of the current cluster NOW, then run part 1 there.'
+}
+
+function Invoke-Save {
+    Write-Head 'SAVE the settings of this server before it is installed again. Nothing is changed.'
+    if ("$((Get-Service -Name ClusSvc @Quiet).Status)" -eq 'Running' -or (Test-Path "$env:windir\Cluster\CLUSDB")) {
+        throw ('this server is a node of a cluster. Do not install it again this way: the cluster would lose it. ' +
+            'A node that is a member is repaired with Repair-Server')
+    }
+    $saved = Read-OwnSettings
+    if (-not $saved.serial) { throw 'this server knows no service tag of its own, so it could not be recognized later. Please ask us' }
+    if (Test-Path $SavedFile) {
+        throw ("there is a file $SavedFile already, and it is not written over: after the new installation it holds the only good settings. " +
+            'If it is out of date, give it another name and start this again')
+    }
+    Set-Content -LiteralPath $SavedFile -Value (ConvertTo-Json -InputObject $saved -Depth 6) -Encoding UTF8
+    Show-Saved $saved
+}
+#endregion
+
+#region REBUILD: THE PLAN FOR A NODE THAT GOES BACK INTO THE CURRENT CLUSTER ===========================================
+# Runs on   a node of the current cluster, inside part 1, when the folder holds NextNode-Saved.json
+# Changes   nothing. The current cluster gets no update and no restart
+# Steps     1. ask whether the saved node is meant, and whether the cluster can take a node as it is now
+#           2. read the solution version of the cluster. Part 6 passes it to Microsoft's command: every image needs one update
+#              at the registration, and without a version that update goes to a newer one than the cluster has
+#           3. take the saved settings into the plan, and show which image to install
 
 # Dell's image of June 2026 for this model, with Dell's drivers in it. Dell names it for clusters on 12.2604.1003 to 12.2609.1003.
 function Get-DellImage([string]$Model, [string]$Solution) {
@@ -676,52 +743,14 @@ function Get-DellImage([string]$Model, [string]$Solution) {
     return ''
 }
 
-# Reads this server and writes its settings into the file. It holds no password.
-function Invoke-Save {
-    Write-Head 'SAVE the settings of this server before it is installed again. Nothing is changed.'
-    if ("$((Get-Service -Name ClusSvc @Quiet).Status)" -eq 'Running' -or (Test-Path "$env:windir\Cluster\CLUSDB")) {
-        throw ('this server is a node of a cluster. Do not install it again this way: the cluster would lose it. ' +
-            'A node that is a member is repaired with Repair-Server')
-    }
-    $route = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' @Quiet | Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric })[0]
-    if (-not $route) { throw 'this server has no default gateway, so its management port cannot be told' }
-    $ports = @(Get-PortList)
-    $main = @($ports | Where-Object { $_.Index -eq $route.InterfaceIndex })[0]
-    if (-not $main) { throw 'the default gateway is not on a physical network port. Please ask us' }
-    $own = @(Get-NetIPAddress -InterfaceIndex $main.Index -AddressFamily IPv4 @Quiet)
-    if ($own.Count -ne 1) { throw "the port $($main.Name) has $($own.Count) addresses, and exactly one is expected. Please ask us" }
-    if ("$($own[0].PrefixOrigin)" -eq 'Dhcp') { Write-Note 'The address came by DHCP. It will be set as a fixed address.' }
-    $dns = @((Get-DnsClientServerAddress -InterfaceIndex $main.Index -AddressFamily IPv4).ServerAddresses | ForEach-Object { "$_" })
-    $time = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters' @Quiet
-    $azure = Read-OldAzure
-    $saved = New-Row ([ordered]@{ about = 'Settings of a node before it is installed again. It holds no password.'; written = Get-Stamp
-        name = $env:COMPUTERNAME; serial = "$((Get-CimInstance Win32_BIOS).SerialNumber)".Trim()
-        model = "$((Get-CimInstance Win32_ComputerSystem).Model)".Trim(); build = Get-SystemBuild
-        address = "$($own[0].IPAddress)"; prefix = [int]$own[0].PrefixLength; gateway = "$($route.NextHop)"; dns = $dns
-        vlan = [int]$main.Vlan; mainPort = $main.Name; zone = "$((Get-TimeZone).Id)"; timeServers = "$($time.NtpServer)"; proxy = $azure.proxy
-        azure = $azure
-        ports = @($ports | ForEach-Object { New-Row ([ordered]@{ name = $_.Name; card = $_.Card; chip = $_.Chip; place = $_.Place
-                    mac = $_.Mac; link = $_.Link; speed = $_.Speed; vlan = $_.Vlan; maker = $_.Maker; driver = $_.Driver; roles = @() }) })
-        drives = @(Get-DataDrives | Select-Object Disk, Size, Media, Bus, Model, Content) })
-    if (-not $saved.serial) { throw 'this server knows no service tag of its own, so it could not be recognized later. Please ask us' }
-    if (Test-Path $SavedFile) {
-        throw ("there is a file $SavedFile already, and it is not written over: after the new installation it holds the only good settings. " +
-            'If it is out of date, give it another name and start this again')
-    }
-    Set-Content -LiteralPath $SavedFile -Value (ConvertTo-Json -InputObject $saved -Depth 6) -Encoding UTF8
-    Write-Say "Name, tag     $($saved.name), $($saved.serial), $($saved.model)"
-    Write-Say "System        $($saved.build)"
-    Write-Say "Network       $($saved.address)/$($saved.prefix) on $($saved.mainPort), VLAN $($saved.vlan), gateway $($saved.gateway)"
-    Write-Say "DNS, proxy    $($dns -join ', '); $(if ($saved.proxy) { $saved.proxy } else { 'no proxy' })"
-    Write-Rows @($saved.ports | Select-Object name, mac, vlan, speed, driver, card)
-    Write-Head 'Saved. Nothing was changed.'
-    Write-Ok "The file is $SavedFile"
-    Write-Note 'The new installation erases this server. Copy the whole folder to a node of the current cluster NOW, then run part 1 there.'
-}
-
-# Is there a saved node, and is it the one that is meant now? A file that was left from another time must not decide this.
+# Which of the two ways is meant? A saved node decides it only together with a yes, because the file can be left from another time.
+# And without a file, a server for the current cluster must not get the plan of a new one.
 function Confirm-Rebuild {
-    if (-not (Test-Path $SavedFile)) { return $false }
+    if (-not (Test-Path $SavedFile)) {
+        if (Confirm-Change 'Will the new node be the first one of a NEW cluster?') { return $false }
+        throw ('a server that goes into the CURRENT cluster needs its saved settings here. Start this script with -Save on that server, ' +
+            "copy its folder $Folder to this one, and run part 1 again. Nothing was changed")
+    }
     $saved = Get-Content -LiteralPath $SavedFile -Raw | ConvertFrom-Json
     Write-Head "Saved settings were found: $($saved.name), service tag $($saved.serial), saved $($saved.written)"
     if (-not (Confirm-Change 'Is this server installed again and added to the CURRENT cluster?')) {
@@ -737,8 +766,8 @@ function Confirm-Rebuild {
 }
 
 # The version that the cluster runs now. Everything after it depends on this value, so it is read and never guessed.
-function Read-ClusterTarget {
-    $version = "$((Read-Try { Get-SolutionUpdateEnvironment }).CurrentVersion)"
+function Read-ClusterTarget($Update) {
+    $version = "$($Update.CurrentVersion)"
     $form = '^12\.\d{4}\.\d+\.\d+$'
     if ($version -match '^1[01]\.') {
         throw "the cluster runs $version. This way needs a cluster on version 12. Update the cluster first. Do not install the node again now"
@@ -750,8 +779,39 @@ function Read-ClusterTarget {
     return New-Row ([ordered]@{ solution = $version; build = Get-SystemBuild })
 }
 
-# The new node keeps its name, its address and its port names. Only the place in Azure is asked: Enter takes that of the cluster.
-function Read-RebuildAnswers($Network, [string]$Cluster, $Azure, $Saved) {
+# The states of its updates in which a cluster takes a node. In any other state an update is at work, or it has stopped half way.
+function Assert-UpdateState([string]$State) {
+    if ($State -in 'AppliedSuccessfully', 'UpdateAvailable') { Write-Ok "Updates of the cluster: $State"; return }
+    $ask = 'Has your support said that a node can be added in this state?'
+    if ($State) { Write-Note "The cluster says about its updates: $State. An update that is at work or has failed can stop Add-Server." }
+    else {
+        Write-Note 'The state of the updates could not be read. The Azure portal shows it on the page of the cluster, under Updates.'
+        $ask = 'Does the portal show no update that is running or has failed?'
+    }
+    if (Confirm-Change $ask) { return }
+    throw 'solve this first, and do not install the node again now. Nothing was changed'
+}
+
+# Can the cluster take a node without a change to its own nodes? What speaks against it is said now, before the node is erased.
+function Assert-ClusterReady($Plan, $Update, [string]$Image) {
+    Write-Head 'Can the current cluster take a node as it is? It gets no update and no restart'
+    Assert-UpdateState "$($Update.State)"
+    $sbe = "$($Update.CurrentSbeVersion)"
+    if ($Image -and $sbe -notmatch '^5\.0\.2606\.') {
+        if (-not $sbe) { $sbe = 'that could not be read' }
+        Write-Note ("The cluster has the SBE $sbe. Dell names its image for clusters with the SBE 5.0.2606. " +
+            'Please ask us before you install it.')
+    }
+    # Ports that carry storage alone can be connected directly from node to node. Then there is no place for one more node.
+    $alone = @($Plan.intents | Where-Object { @($_.types) -contains 'Storage' -and @($_.types) -notcontains 'Management' })
+    if ($alone.Count -eq 0 -or @($Plan.network.nodes).Count -lt 2) { return }
+    if (Confirm-Change 'Are the storage ports of the current nodes connected to a switch, and not directly to each other?') { return }
+    throw ('a node can only be added when the storage ports go through a switch. To change that, the current nodes must be touched, so it ' +
+        'needs a plan of its own. Do not install the node again now. Nothing was changed')
+}
+
+# Do the saved name and the saved address still fit the cluster? And does the domain know the name from before?
+function Assert-SavedFits($Network, $Saved) {
     if (@($Network.nodes | ForEach-Object { $_.name }) -contains $Saved.name) {
         throw "$($Saved.name) is a node of this cluster already. Then it is repaired with Repair-Server, and not added"
     }
@@ -768,6 +828,10 @@ function Read-RebuildAnswers($Network, [string]$Cluster, $Azure, $Saved) {
         Write-Note ("$there An old account can stop the joining of the domain. " +
             'Let the administrator of the domain look at it before Add-Server.')
     }
+}
+
+# The new node keeps its name, its address and its port names. Only the place in Azure is asked: Enter takes that of the cluster.
+function Read-RebuildAnswers([string]$Cluster, $Azure, $Saved) {
     Write-Head "The node $($Saved.name) is built again with its saved settings. Enter takes the value in [ ]."
     $id = '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
     $tenant = Read-Value 'Azure tenant ID' $Azure.tenant $id
@@ -801,8 +865,11 @@ function Read-RebuildPlan($Plan, $Azure) {
     if (@($Plan.intents).Count -eq 0) {
         throw 'the network intents of the cluster could not be read, and the port names of the node must fit them. Run part 1 on another node'
     }
-    $target = Read-ClusterTarget
-    $Plan.new = Read-RebuildAnswers $Plan.network $Plan.old.cluster $Azure $saved
+    $update = Read-Try { Get-SolutionUpdateEnvironment }
+    $target = Read-ClusterTarget $update
+    Assert-SavedFits $Plan.network $saved
+    Assert-ClusterReady $Plan $update (Get-DellImage $saved.model $target.solution)
+    $Plan.new = Read-RebuildAnswers $Plan.old.cluster $Azure $saved
     $Plan.ports = @(Get-RebuildPorts $Plan $saved)
     foreach ($pair in @('mode', 'rebuild'), @('target', $target), @('saved', $saved)) {
         $Plan | Add-Member -MemberType NoteProperty -Name $pair[0] -Value $pair[1]
@@ -814,6 +881,7 @@ function Show-RebuildNext($Plan) {
     $to = $Plan.target; $link = Get-DellImage $Plan.saved.model $to.solution
     Write-Head "THE CLUSTER RUNS $($to.solution), system $($to.build)"
     Write-Say "$($Plan.saved.name) had the system $($Plan.saved.build)."
+    Write-Say 'The current cluster stays as it is: no update, no restart. Nobody starts an update on it until this node is added.'
     Write-Head 'NEXT: install the node again'
     Write-Say "1. Leave the folder $Folder on this server. The new installation erases the copy on $($Plan.new.name)."
     if ($link) {
@@ -828,93 +896,11 @@ function Show-RebuildNext($Plan) {
     Write-Say "3. In the Azure portal, delete the old entry of $($Plan.new.name) (Machine - Azure Arc), and only this one."
     Write-Say '4. Install the image through the iDRAC on the system drive. No Windows Update, and no domain.'
     Write-Say '5. Give the node its network, copy the folder back, and run parts 2 to 6. Part 4 erases all data drives of the node.'
+    $vlans = @($Plan.intents | ForEach-Object { $_.storageVlans } | Where-Object { $_ } | Sort-Object -Unique)
+    if ($vlans.Count -gt 0) {
+        Write-Say "   The switch ports of its storage ports must carry the VLANs $($vlans -join ', '), as for the current nodes."
+    }
     Write-Note 'Part 4 takes no plan that is older than a day. If the installation takes longer, run part 1 again and copy the folder again.'
-}
-
-# What the cluster needs from the ports of this node and does not find, as a text; nothing when all is right. Every intent of
-# the cluster names its ports, and after the registration these names cannot be changed any more.
-function Get-PortDoubt($Plan) {
-    $ports = @(Get-PortList)
-    $lost = @($Plan.intents | ForEach-Object { $_.ports } | Where-Object { @($ports | ForEach-Object { $_.Name }) -notcontains $_ } |
-            Sort-Object -Unique)
-    if ($lost.Count -gt 0) { return "no port is called $($lost -join ', ')" }
-    $holder = @(Get-NetIPAddress -IPAddress $Plan.new.address @Quiet)[0]
-    $main = @($ports | Where-Object { $_.Index -eq $holder.InterfaceIndex })[0]
-    if (-not $main) { return "no port has the address $($Plan.new.address)" }
-    if ($main.Vlan -ne [int]$Plan.new.vlan) { return "$($main.Name) has the VLAN $($main.Vlan), planned is $($Plan.new.vlan)" }
-}
-
-# What Microsoft's registration says about itself: Succeeded, Failed, InProgress, or that nothing could be read.
-function Get-RegistrationState { return "$(Read-Try { (Get-ArcBootstrapStatus).Response.Status } 'no state')" }
-
-# The lines of part 5 that only a rebuild has.
-function Get-RebuildChecks($Plan) {
-    $now = Get-SystemBuild; $to = $Plan.target
-    $side = Compare-Build $now $to.build
-    $shown = "$now, cluster $($to.build)"
-    if ($side -lt 0) { $shown += ' (part 6 brings it there)' }
-    New-CheckLine 'System not newer than the cluster' ($side -le 0) $shown `
-        'Add-Server refuses this node. Install it again from the image that part 1 names, and do not run Windows Update.'
-    $doubt = "$(Get-PortDoubt $Plan)"
-    New-CheckLine 'Port names fit the cluster' (-not $doubt) $doubt `
-        'Install the drivers of the maker when ports are missing, then run part 3 again, BEFORE part 6. After part 6 it is too late.'
-    if (-not (Get-Command -Name Invoke-AzStackHciArcInitialization @Quiet)) { return }   # another line says that it is not there yet
-    New-CheckLine 'Version can be fixed' (Test-VersionSwitch) $to.solution `
-        'The command of Microsoft on this image takes no TargetSolutionVersion. Do not register. Take the image that part 1 names.'
-}
-
-# Does Microsoft's command on this image know the switch for the version?
-function Test-VersionSwitch {
-    return (@((Get-Command -Name Invoke-AzStackHciArcInitialization @Quiet).Parameters.Keys) -contains 'TargetSolutionVersion')
-}
-
-# Stops part 6 before anything is registered when the node could not get, or could not keep, the version of the cluster.
-function Assert-Target($Plan) {
-    $now = Get-SystemBuild
-    if ((Compare-Build $now $Plan.target.build) -gt 0) {
-        throw ("the system $now is newer than the cluster ($($Plan.target.build)), and Add-Server would refuse the node. " +
-            'It must be installed again. Nothing was registered now')
-    }
-    $doubt = "$(Get-PortDoubt $Plan)"
-    if ($doubt -and -not (Get-ArcPlace)) {
-        throw "$doubt. Run part 3 again. After the registration it could not be changed. Nothing was registered"
-    }
-    if (-not (Test-VersionSwitch)) {
-        throw 'the command of Microsoft on this image takes no TargetSolutionVersion, so the version could not be fixed. Nothing was registered'
-    }
-}
-
-# Why the node is not ready for Add-Server yet, on the screen. True when it is ready.
-function Test-RebuildDone($Plan) {
-    $now = Get-SystemBuild; $state = Get-RegistrationState
-    $side = Compare-Build $now $Plan.target.build
-    if ($side -gt 0) { throw "the system is $now now, newer than the cluster. Do not run Add-Server" }
-    if ($side -eq 0 -and $state -eq 'Succeeded') { return $true }
-    Write-Note "The system is $now, planned $($Plan.target.build). The registration says: $state. Do not run Add-Server yet."
-    if ($state -in 'Failed', 'Succeeded') {
-        Write-Say "Waiting does not help here. Run part 6 once more. If it stays so, Azure may not offer $($Plan.target.solution) any more:"
-        Write-Say "run Collect-ArcBootstrapSupportLogs, and send us its file and the folder $Folder."
-    }
-    else { Write-Say 'Let it finish (about 45 minutes and a restart), then run part 6 again.' }
-    return $false
-}
-
-# The end of part 6: the way back into the cluster.
-function Show-AddNode($Plan) {
-    $new = $Plan.new
-    Write-Ok "The system is $(Get-SystemBuild), the same as in the cluster."
-    Write-Head 'NEXT: add the node to the cluster'
-    Write-Say "1. In Azure, give the machine $($new.name) the same roles that the other nodes have:"
-    Write-Say '   Azure Stack HCI Device Management Role, Connected InfraVMs, Key Vault Secrets User.'
-    Write-Say '2. On a node of the cluster, signed in with the deployment account. The window asks for the local'
-    Write-Say "   administrator of $($new.name):"
-    Write-Say "    Add-Server -Name '$($new.name)' -HostIpv4 '$($new.address)' -LocalAdminCredential (Get-Credential)"
-    Write-Say '   Did the earlier Add-Server stop at the checks, before it added anything? Then this line goes on with it:'
-    Write-Say '    Add-Server -Rerun'
-    Write-Say '   If it had added the node in part already, take Repair-Server, or ask Microsoft first.'
-    Write-Say '3. Follow it with the number that Add-Server shows. After it, wait until the storage has no job left:'
-    Write-Say '    Start-MonitoringActionplanInstanceToComplete -ActionPlanInstanceID <number>'
-    Write-Say '    Get-VirtualDisk | Get-StorageJob'
 }
 #endregion
 
@@ -1660,6 +1646,98 @@ function Invoke-Part6 {
     if ($open -eq 0) { Write-Ok 'The node is ready for the deployment in the Azure portal.' }
     else { Write-Note "$open line(s) above need a look BEFORE the cluster is deployed. Please ask us when you cannot solve them." }
     Write-Say "Please send us these two files: $PortalFile and $ResultFile"
+}
+#endregion
+
+#region REBUILD: THE CHECKS AND THE END ON THE NODE ITSELF =============================================================
+# Runs on   the node that was installed again, inside parts 5 and 6
+# Changes   nothing. It stops part 6 when the node would not fit the cluster, and says when it is ready for Add-Server
+
+# What the cluster needs from the ports of this node and does not find, as a text; nothing when all is right. Every intent of
+# the cluster names its ports, and after the registration these names cannot be changed any more.
+function Get-PortDoubt($Plan) {
+    $ports = @(Get-PortList)
+    $lost = @($Plan.intents | ForEach-Object { $_.ports } | Where-Object { @($ports | ForEach-Object { $_.Name }) -notcontains $_ } |
+            Sort-Object -Unique)
+    if ($lost.Count -gt 0) { return "no port is called $($lost -join ', ')" }
+    $holder = @(Get-NetIPAddress -IPAddress $Plan.new.address @Quiet)[0]
+    $main = @($ports | Where-Object { $_.Index -eq $holder.InterfaceIndex })[0]
+    if (-not $main) { return "no port has the address $($Plan.new.address)" }
+    if ($main.Vlan -ne [int]$Plan.new.vlan) { return "$($main.Name) has the VLAN $($main.Vlan), planned is $($Plan.new.vlan)" }
+}
+
+# What Microsoft's registration says about itself: Succeeded, Failed, InProgress, or that nothing could be read.
+function Get-RegistrationState { return "$(Read-Try { (Get-ArcBootstrapStatus).Response.Status } 'no state')" }
+
+# The lines of part 5 that only a rebuild has.
+function Get-RebuildChecks($Plan) {
+    $now = Get-SystemBuild; $to = $Plan.target
+    $side = Compare-Build $now $to.build
+    $shown = "$now, cluster $($to.build)"
+    if ($side -lt 0) { $shown += ' (part 6 brings it there)' }
+    New-CheckLine 'System not newer than the cluster' ($side -le 0) $shown `
+        'Add-Server refuses this node. Install it again from the image that part 1 names, and do not run Windows Update.'
+    $doubt = "$(Get-PortDoubt $Plan)"
+    New-CheckLine 'Port names fit the cluster' (-not $doubt) $doubt `
+        'Install the drivers of the maker when ports are missing, then run part 3 again, BEFORE part 6. After part 6 it is too late.'
+    if (-not (Get-Command -Name Invoke-AzStackHciArcInitialization @Quiet)) { return }   # another line says that it is not there yet
+    New-CheckLine 'Version can be fixed' (Test-VersionSwitch) $to.solution `
+        'The command of Microsoft on this image takes no TargetSolutionVersion. Do not register. Take the image that part 1 names.'
+}
+
+# Does Microsoft's command on this image know the switch for the version?
+function Test-VersionSwitch {
+    return (@((Get-Command -Name Invoke-AzStackHciArcInitialization @Quiet).Parameters.Keys) -contains 'TargetSolutionVersion')
+}
+
+# Stops part 6 before anything is registered when the node could not get, or could not keep, the version of the cluster.
+function Assert-Target($Plan) {
+    $now = Get-SystemBuild
+    if ((Compare-Build $now $Plan.target.build) -gt 0) {
+        throw ("the system $now is newer than the cluster ($($Plan.target.build)), and Add-Server would refuse the node. " +
+            'It must be installed again. Nothing was registered now')
+    }
+    $doubt = "$(Get-PortDoubt $Plan)"
+    if ($doubt -and -not (Get-ArcPlace)) {
+        throw "$doubt. Run part 3 again. After the registration it could not be changed. Nothing was registered"
+    }
+    if (-not (Test-VersionSwitch)) {
+        throw 'the command of Microsoft on this image takes no TargetSolutionVersion, so the version could not be fixed. Nothing was registered'
+    }
+}
+
+# Why the node is not ready for Add-Server yet, on the screen. True when it is ready.
+function Test-RebuildDone($Plan) {
+    $now = Get-SystemBuild; $state = Get-RegistrationState
+    $side = Compare-Build $now $Plan.target.build
+    if ($side -gt 0) { throw "the system is $now now, newer than the cluster. Do not run Add-Server" }
+    if ($side -eq 0 -and $state -eq 'Succeeded') { return $true }
+    Write-Note "The system is $now, planned $($Plan.target.build). The registration says: $state. Do not run Add-Server yet."
+    if ($state -in 'Failed', 'Succeeded') {
+        Write-Say "Waiting does not help here. Run part 6 once more. If it stays so, Azure may not offer $($Plan.target.solution) any more:"
+        Write-Say "run Collect-ArcBootstrapSupportLogs, and send us its file and the folder $Folder."
+    }
+    else { Write-Say 'Let it finish (about 45 minutes and a restart), then run part 6 again.' }
+    return $false
+}
+
+# The end of part 6: the way back into the cluster.
+function Show-AddNode($Plan) {
+    $new = $Plan.new
+    Write-Ok "The system is $(Get-SystemBuild), the same as in the cluster."
+    Write-Head 'NEXT: add the node to the cluster'
+    Write-Say "1. In Azure, give the machine $($new.name) the same roles that the other nodes have:"
+    Write-Say '   Azure Stack HCI Device Management Role, Connected InfraVMs, Key Vault Secrets User.'
+    Write-Say '2. On a node of the cluster, signed in with the deployment account. The window asks for the local'
+    Write-Say "   administrator of $($new.name):"
+    Write-Say "    Add-Server -Name '$($new.name)' -HostIpv4 '$($new.address)' -LocalAdminCredential (Get-Credential)"
+    Write-Say '   Did the earlier Add-Server stop at the checks, before it added anything? Then this line goes on with it:'
+    Write-Say '    Add-Server -Rerun'
+    Write-Say '   If it had added the node in part already, take Repair-Server, or ask Microsoft first.'
+    Write-Say '   The cluster keeps running. Data is spread onto the new drives in the background, so start at a quiet time.'
+    Write-Say '3. Follow it with the number that Add-Server shows. After it, wait until the storage has no job left:'
+    Write-Say '    Start-MonitoringActionplanInstanceToComplete -ActionPlanInstanceID <number>'
+    Write-Say '    Get-VirtualDisk | Get-StorageJob'
 }
 #endregion
 

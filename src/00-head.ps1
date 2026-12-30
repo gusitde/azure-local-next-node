@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 #Requires -RunAsAdministrator
 <#
-  AzLocal-NextNode.ps1                                                           version 1.1.0, 30 December 2026
+  AzLocal-NextNode.ps1                                                           version 1.1.1, 31 December 2026
 
   WHAT IT IS FOR
   You run an Azure Local cluster. Another server, with a fresh installation of Azure Local, becomes the first node of

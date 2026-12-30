@@ -19,20 +19,26 @@ Use this way when `Add-Server` stops with "All cluster nodes must run the same O
 
 **This way is only for a server that is not a member of the cluster.** A node that is a member is repaired with `Repair-Server`. The script refuses it.
 
-1. **Save the old settings.** Copy the script to `C:\AzLocal` on the server that will be installed again, and start it there as Administrator. It changes nothing. It saves the name, address, VLAN, DNS, proxy, time, network ports, drivers and service tag in `NextNode-Saved.json`.
+**The current cluster gets no update and no restart.** It keeps its version, and only the new server is updated. Two things can still mean work on the current nodes, so part 1 looks at them before anything is installed: an update of the cluster that is running or has failed, and storage ports that are connected directly from node to node. Nobody should start an update on the cluster until the new server is added. After that, data is spread onto its drives in the background. This can take days, so start at a quiet time.
+
+1. **Save the old settings.** Open PowerShell as Administrator on the server that will be installed again. These lines get the script and save the name, address, VLAN, DNS, proxy, time, network ports, drivers and service tag in `NextNode-Saved.json`. They change nothing else. If the server has no way to GitHub, download the file on another PC and copy it to `C:\AzLocal`.
 
 ```
+New-Item -ItemType Directory -Path C:\AzLocal -Force
+Invoke-WebRequest -UseBasicParsing {{release}}/AzLocal-NextNode.ps1 -OutFile C:\AzLocal\AzLocal-NextNode.ps1
 powershell -ExecutionPolicy Bypass -File C:\AzLocal\AzLocal-NextNode.ps1 -Save
 ```
 
-2. **Copy the folder `C:\AzLocal` to a node of the current cluster now.** The new installation erases it on the server. Put the name of your node and your domain into these lines. The first one asks for the password:
+If the server is installed again already, give it its old computer name, its old address and the gateway first, restart it, and save after that. Part 1 then takes the names of the ports from the cluster.
+
+2. **Copy the folder `C:\AzLocal` to a node of the current cluster now.** The new installation erases it on the server. Put the name of your node and your domain into these lines, and enter them one after the other. The first one asks for the password:
 
 ```
 net use \\NODE01\c$ * /user:DOMAIN\administrator
 robocopy C:\AzLocal \\NODE01\c$\AzLocal
 ```
 
-3. **Run part 1 on that node of the cluster.** It shows the saved server and asks whether it is meant, and whether every earlier `Add-Server` has stopped at the checks, before it added anything. When it had added the server in part, stop here: Microsoft repairs it with `Repair-Server`. Part 1 then reads the version of the cluster, and asks for the place in Azure: Enter takes that of the cluster. At the end it shows the version and the right image for the model of the server.
+3. **Run part 1 on that node of the cluster.** It must say "Saved settings were found" with the name of the server. When it asks about a NEW cluster instead, the file of step 1 is missing there. It asks whether this server is meant, whether every earlier `Add-Server` has stopped at the checks, before it added anything, and whether the storage ports go through a switch. When the server had been added in part, stop here: Microsoft repairs it with `Repair-Server`. Part 1 then reads the version of the cluster, and asks for the place in Azure: Enter takes that of the cluster. At the end it shows the version and the right image for the model of the server.
 
 ```
 powershell -ExecutionPolicy Bypass -File C:\AzLocal\AzLocal-NextNode.ps1 -Part 1
@@ -72,7 +78,7 @@ powershell -ExecutionPolicy Bypass -File .\Dell-Drivers.ps1 -Install
 
 After new network drivers, run part 3 again and then part 5, both before part 6: the ports must have the names that the cluster knows, and after the registration they cannot be changed.
 
-**Two nodes that become three** need a storage network with a switch. A cluster of two nodes whose storage ports are connected directly cannot take a third node.
+**Two nodes that become three** need a storage network with a switch. A cluster of two nodes whose storage ports are connected directly cannot take a third node. The storage ports of the new server go into the same switch, and their switch ports carry the same storage VLANs as those of the current nodes.
 
 ## The six parts
 
@@ -133,6 +139,7 @@ It asks these questions. Enter takes the value in the brackets. When you run par
 
 | Question | What to answer |
 |---|---|
+| Will the new node be the first one of a NEW cluster? | yes. A server that goes back into the current cluster needs its [saved settings](#install-a-node-again-and-add-it-to-the-current-cluster) first, and part 1 stops here |
 | Computer name of the new node | A free name of up to 15 letters, digits and hyphens. The script proposes the next one in your row, and asks the domain whether it is free |
 | Fixed address of the new node | A free address in the management network. The script looks whether a computer answers there. When that is the new node itself, because it has this address already, type yes |
 | VLAN tag of the management network | Enter, unless the switch ports of the new node are set up in another way |
@@ -336,7 +343,7 @@ Please send us the two files `NextNode-Portal-Values.txt` and `NextNode-Result.t
 - Parts 1 to 5 ran on two virtual machines with a real Azure Local system (build 26100), and every change was made for real: the computer name, port names that had to be swapped, a VLAN tag, the address, a port that was chosen wrongly and corrected in a second run, the restart, and the wipe of four drives that carried the storage pool of another cluster. Part 1 ran there under an enforced Application Control policy, as current clusters have it.
 - The reads of part 1 ran on a node of a real cluster of two physical servers.
 - Parts 2 to 6 ran at the iDRAC console of a physical server that was prepared and registered already. They recognised that, and changed nothing. With a plan for another resource group, part 6 stopped.
-- The way for a node that is installed again ran against the made-up server only, not yet on a real one. The download of `Dell-Drivers.ps1` was tried for real; its check and its installation were not.
+- The way for a node that is installed again ran against the made-up server only, not yet on a real one. The Windows commands and parameters in both scripts were compared with Microsoft's list for Windows PowerShell 5.1. The download of `Dell-Drivers.ps1` was tried for real; its check and its installation were not.
 - **Not tested yet:** a new registration by part 6 up to the end, and, on a physical server, new port names and a VLAN. For part 6, the command of Microsoft and all its parameters were compared with the real system.
 
 {{only readme}}
