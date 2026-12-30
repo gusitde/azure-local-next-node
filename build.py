@@ -16,12 +16,12 @@ import pathlib
 import re
 import sys
 
-VERSION, DATE, TESTS = "1.0.0", "22 December 2026", "162"
-REPO = "https://github.com/iris-luca/azure-local-next-node"
+VERSION, DATE, TESTS = "1.1.0", "30 December 2026", "215"
+REPO = "https://github.com/gusitde/azure-local-next-node"
 RELEASE = REPO + "/releases/latest/download"
 HERE = pathlib.Path(__file__).resolve().parent
 SRC = HERE / "src"
-PARTS = ["00-head", "01-part1", "02-part2", "03-part3", "04-part4", "05-part5", "06-part6", "07-start"]
+PARTS = ["00-head", "01-part1", "01a-rebuild", "02-part2", "03-part3", "04-part4", "05-part5", "06-part6", "07-start"]
 KINDS = {"read": "Reads only", "change": "Changes the new node", "erase": "Erases drives", "azure": "Registers in Azure"}
 
 

@@ -2,12 +2,77 @@
 
 You run an Azure Local cluster. Another server, with a fresh installation of Azure Local, becomes the first node of a **new** cluster. This script reads how a node of your current cluster is built, and prepares the new node by it: computer name, names of the network ports, address, VLAN, DNS, time, empty data drives, and the registration with Azure Arc. After that, you deploy the new cluster in the Azure portal as a cluster of one node. Your VMs move later.
 
+The same script also helps with a server that goes back into your **current** cluster: [install a node again and add it to the current cluster](#install-a-node-again-and-add-it-to-the-current-cluster).
+
 {{only readme}}
 **Download** [the script, AzLocal-NextNode.ps1]({{release}}/AzLocal-NextNode.ps1), and [this guide as one web page]({{release}}/Azure-Local-Next-Node.html) for reading it offline.
 {{end}}
 {{only html}}
 **Download the script:** [AzLocal-NextNode.ps1]({{release}}/AzLocal-NextNode.ps1) from [GitHub]({{repo}}). If you cannot download it, the whole script also stands [at the end of this page](#the-whole-script).
 {{end}}
+
+## Install a node again and add it to the current cluster
+
+Use this way when `Add-Server` stops with "All cluster nodes must run the same OS version as the orchestrator", because the server that you want to add has a newer system than the cluster. The system is installed again, and the registration with Azure Arc then brings it to exactly the version of the cluster.
+
+**Why this happens.** The images of Azure Local from 2606 to 2610, from Microsoft and from Dell (June 2026), all start with the system 26100.32230. The registration with Azure Arc installs one update on top. Without a fixed version, that can be a newer one than your cluster has. So the update itself cannot be left out, but its version can be fixed: part 6 passes the version of your cluster to the command of Microsoft (`TargetSolutionVersion`).
+
+**This way is only for a server that is not a member of the cluster.** A node that is a member is repaired with `Repair-Server`. The script refuses it.
+
+1. **Save the old settings.** Copy the script to `C:\AzLocal` on the server that will be installed again, and start it there as Administrator. It changes nothing. It saves the name, address, VLAN, DNS, proxy, time, network ports, drivers and service tag in `NextNode-Saved.json`.
+
+```
+powershell -ExecutionPolicy Bypass -File C:\AzLocal\AzLocal-NextNode.ps1 -Save
+```
+
+2. **Copy the folder `C:\AzLocal` to a node of the current cluster now.** The new installation erases it on the server. Put the name of your node and your domain into these lines. The first one asks for the password:
+
+```
+net use \\NODE01\c$ * /user:DOMAIN\administrator
+robocopy C:\AzLocal \\NODE01\c$\AzLocal
+```
+
+3. **Run part 1 on that node of the cluster.** It shows the saved server and asks whether it is meant, and whether every earlier `Add-Server` has stopped at the checks, before it added anything. When it had added the server in part, stop here: Microsoft repairs it with `Repair-Server`. Part 1 then reads the version of the cluster, and asks for the place in Azure: Enter takes that of the cluster. At the end it shows the version and the right image for the model of the server.
+
+```
+powershell -ExecutionPolicy Bypass -File C:\AzLocal\AzLocal-NextNode.ps1 -Part 1
+```
+
+4. **Delete the old entry of this server in the Azure portal** (type *Machine - Azure Arc*), and only this one. If part 1 has named an old computer account in the domain, let the administrator of the domain look at it now.
+5. **Install the image** through the iDRAC on the system drive. Do not run Windows Update, and do not join the domain.
+6. **Give the node its network, copy the folder back, and run parts 2 to 6.** Part 1 shows the lines. Part 3 runs at the console and restarts once. **Part 4 erases all data drives of this server.** It takes no plan that is older than a day: then run part 1 again and copy the folder again. Part 6 restarts the server for the update. Start part 6 again after it: it says when the system is the same as in the cluster.
+7. **Give the server its rights in Azure:** *Azure Stack HCI Device Management Role*, *Connected InfraVMs* and *Key Vault Secrets User*, at the same places as the other nodes have them.
+8. **Add the server.** Run this on a node of the cluster, signed in with the deployment account, with your name and address. The window asks for the local administrator of the new server:
+
+```
+Add-Server -Name 'NODE03' -HostIpv4 '10.0.0.13' -LocalAdminCredential (Get-Credential)
+```
+
+9. **Wait for the end.** `Start-MonitoringActionplanInstanceToComplete -ActionPlanInstanceID <number>` follows the operation. After it, `Get-VirtualDisk | Get-StorageJob` shows nothing when the storage is ready, which can take days. If your cluster has storage addresses of its own, set those of the new server by hand.
+
+If an earlier `Add-Server` has stopped at the checks, before it added anything, `Add-Server -Rerun` goes on with it. If it had added the server in part, it is repaired with `Repair-Server` ([Microsoft's table](https://learn.microsoft.com/en-us/azure/azure-local/manage/add-server#recovery-scenarios)).
+
+| Servers | Image of Dell for clusters on 12.2604.1003 to 12.2609.1003 with Dell SBE 5.0.2606 |
+|---|---|
+| AX-670, AX-770, PowerEdge R670, R770 | [0TDCJ](https://www.dell.com/support/home/en-us/drivers/driversdetails?driverid=0TDCJ) |
+| AX-660, AX-760, AX-4510c, AX-4520c, APEX MC models, PowerEdge R660, R760 | [5C7XG](https://www.dell.com/support/home/en-us/drivers/driversdetails?driverid=5C7XG) |
+| AX-650, AX-750 | [W2JYX](https://www.dell.com/support/home/en-us/drivers/driversdetails?driverid=W2JYX) |
+| AX-6515, AX-7525 | [P59GW](https://www.dell.com/support/home/en-us/drivers/driversdetails?driverid=P59GW) |
+| AX-640, AX-740xd | [F0X07](https://www.dell.com/support/home/en-us/drivers/driversdetails?driverid=F0X07) |
+
+The table is from [Dell's page on its images](https://dell.github.io/azurestack-docs/docs/hci/supportmatrix/2606/goldenimages/). PowerEdge servers need Dell Private Cloud for it. The image holds the drivers of Dell. Compare the firmware with [Dell's support matrix](https://dell.github.io/azurestack-docs/docs/hci/supportmatrix/2606/) yourself.
+
+**Drivers without the image of Dell.** If you install the image of Microsoft, or if part 5 names a device without a driver, take [Dell-Drivers.ps1]({{release}}/Dell-Drivers.ps1) and [dell-drivers.csv]({{release}}/dell-drivers.csv) into one folder. The list covers AX-640, 740xd, 650, 750, 6515, 7525, 660 and 760, the same PowerEdge models, and APEX MC-660 and MC-760. The first line runs on a PC with internet. Then copy the whole folder, with `drivers` in it, to the server and run the others there:
+
+```
+powershell -ExecutionPolicy Bypass -File .\Dell-Drivers.ps1 -Download -Model 'AX-650'
+powershell -ExecutionPolicy Bypass -File .\Dell-Drivers.ps1 -Check
+powershell -ExecutionPolicy Bypass -File .\Dell-Drivers.ps1 -Install
+```
+
+After new network drivers, run part 3 again and then part 5, both before part 6: the ports must have the names that the cluster knows, and after the registration they cannot be changed.
+
+**Two nodes that become three** need a storage network with a switch. A cluster of two nodes whose storage ports are connected directly cannot take a third node.
 
 ## The six parts
 
@@ -25,6 +90,8 @@ No part changes your current cluster, and its VMs keep running.
 You start every part on its own. Each part first says what it is for and what it changes, and it asks before it changes anything. You can stop after any part and go on later. You can also start any part again: what is right already stays as it is.
 
 ## Before you start
+
+These points are for the first node of a **new** cluster. For a server that goes back into the current cluster, see [the section above](#install-a-node-again-and-add-it-to-the-current-cluster): it keeps its old name and address, needs no other free addresses, and must match the drives of the current nodes.
 
 - **The current cluster is healthy.** All its volumes are online, and you have a backup of its VMs.
 - **The new node is out of the current cluster.** If this server was one of its nodes, remove it from the cluster first. Then install Azure Local fresh on it (24H2 or newer, build 26100 or newer), with the drivers and the firmware of the maker of the server.
@@ -269,6 +336,7 @@ Please send us the two files `NextNode-Portal-Values.txt` and `NextNode-Result.t
 - Parts 1 to 5 ran on two virtual machines with a real Azure Local system (build 26100), and every change was made for real: the computer name, port names that had to be swapped, a VLAN tag, the address, a port that was chosen wrongly and corrected in a second run, the restart, and the wipe of four drives that carried the storage pool of another cluster. Part 1 ran there under an enforced Application Control policy, as current clusters have it.
 - The reads of part 1 ran on a node of a real cluster of two physical servers.
 - Parts 2 to 6 ran at the iDRAC console of a physical server that was prepared and registered already. They recognised that, and changed nothing. With a plan for another resource group, part 6 stopped.
+- The way for a node that is installed again ran against the made-up server only, not yet on a real one. The download of `Dell-Drivers.ps1` was tried for real; its check and its installation were not.
 - **Not tested yet:** a new registration by part 6 up to the end, and, on a physical server, new port names and a VLAN. For part 6, the command of Microsoft and all its parameters were compared with the real system.
 
 {{only readme}}
@@ -278,6 +346,7 @@ Please send us the two files `NextNode-Portal-Values.txt` and `NextNode-Result.t
 |---|---|
 | `AzLocal-NextNode.ps1` | The script, one file. It is built from `src/` |
 | `Azure-Local-Next-Node.html` | This guide as one web page, with the script inside |
+| `Dell-Drivers.ps1`, `dell-drivers.csv` | Gets the drivers of Dell's support matrix 2606 and installs those that fit |
 | `src/` | The parts of the script, the text of this guide (`guide.md`), and the example screens |
 | `build.py` | Builds the script, this page and the web page: `python build.py`. With `--check` it only compares |
 | `tests/standin.ps1` | The automatic checks: `powershell -ExecutionPolicy Bypass -File tests\standin.ps1`. They change nothing on your computer |

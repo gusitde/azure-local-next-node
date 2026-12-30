@@ -353,7 +353,10 @@ function Invoke-Part1 {
         throw 'this server is no node of a running cluster. Part 1 runs on a node of the current cluster'
     }
     $before = $null
-    if (Test-Path $PlanFile) { $before = (Read-Try { Get-Content -LiteralPath $PlanFile -Raw | ConvertFrom-Json }).new }
+    if (Test-Path $PlanFile) {
+        $earlier = Read-Try { Get-Content -LiteralPath $PlanFile -Raw | ConvertFrom-Json }
+        if (-not (Test-Rebuild $earlier)) { $before = $earlier.new }   # the answers of a rebuild do not fit a new cluster
+    }
     $windows = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     $system = Get-CimInstance Win32_ComputerSystem
     Write-Say 'Reading the cluster ...'
@@ -377,12 +380,14 @@ function Invoke-Part1 {
     }
     $plan.time = New-Row ([ordered]@{ zone = "$((Get-TimeZone).Id)"; servers = $clocks })
     Show-OldCluster $plan
-    $plan.new = Read-NewAnswers $network $plan.old.cluster (Read-OldAzure) $before
+    $rebuild = Confirm-Rebuild
+    if ($rebuild) { Read-RebuildPlan $plan (Read-OldAzure) }
+    else { $plan.new = Read-NewAnswers $network $plan.old.cluster (Read-OldAzure) $before }
     Set-Content -LiteralPath $PlanFile -Value (ConvertTo-Json -InputObject $plan -Depth 8) -Encoding UTF8
-    Write-PortalValues $plan
+    if (-not $rebuild) { Write-PortalValues $plan }
     Write-Head 'Part 1 is done. Nothing was changed in the cluster.'
     Write-Ok "The plan                     $PlanFile"
-    Write-Ok "The values for the portal    $PortalFile"
+    if ($rebuild) { Show-RebuildNext $plan } else { Write-Ok "The values for the portal    $PortalFile" }
     Show-NextStep $plan
 }
 #endregion

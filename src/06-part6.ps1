@@ -17,7 +17,9 @@ function Get-ProxyBypass($Plan) {
     $bytes = "$($new.address)" -split '\.'
     $near = "$($bytes[0]).$($bytes[1]).*.*"
     if ([int]$Plan.network.prefix -ge 24) { $near = "$($bytes[0]).$($bytes[1]).$($bytes[2]).*" }
-    return ('localhost', '127.0.0.1', "*.$($Plan.old.domain)", $new.name, $new.address, $new.cluster, $near) -join ','
+    $all = @('localhost', '127.0.0.1', "*.$($Plan.old.domain)", $new.name, $new.address, $new.cluster, $near)
+    if (Test-Rebuild $Plan) { $all += @($Plan.network.nodes | ForEach-Object { $_.name }) }
+    return ($all -join ',')
 }
 
 # Is the server registered where the plan says? The Azure portal looks for it there.
@@ -37,6 +39,7 @@ function Register-Node($Plan) {
     $values = @{ TenantId = $new.tenant; SubscriptionID = $new.subscription; ResourceGroup = $new.group
         Region = $new.region; Cloud = 'AzureCloud' }
     $bypass = Get-ProxyBypass $Plan
+    if (Test-Rebuild $Plan) { $values.TargetSolutionVersion = "$($Plan.target.solution)" }
     if ($bypass) { $values.Proxy = "$($new.proxy)"; $values.ProxyBypass = $bypass }
     # Microsoft's command shows its sign-in code as an ordinary message. It gets the usual settings of PowerShell while
     # it runs, because the strict setting of this script would stop it at its first small error.
@@ -50,7 +53,11 @@ function Invoke-Part6 {
     $plan = Read-Plan
     Assert-Prepared $plan
     $new = $plan.new
-    if (-not (Get-ArcPlace)) {
+    $rebuild = Test-Rebuild $plan
+    if ($rebuild -and (Get-Command -Name Invoke-AzStackHciArcInitialization @Quiet)) { Assert-Target $plan }
+    # After its update and restart, the command of Microsoft is started once more.
+    $behind = $rebuild -and ((Compare-Build (Get-SystemBuild) $plan.target.build) -ne 0 -or (Get-RegistrationState) -ne 'Succeeded')
+    if ($behind -or -not (Get-ArcPlace)) {
         if (-not (Get-Command -Name Invoke-AzStackHciArcInitialization @Quiet)) {
             throw 'the command of Microsoft for the registration is not there yet. Restart the server, wait ten minutes, and run part 6 again'
         }
@@ -64,7 +71,15 @@ function Invoke-Part6 {
         Write-Head 'What happens next'
         Write-Say '1. A web address and a code are shown. Open the address on any PC, type the code, and sign in.'
         Write-Say '2. The registration takes some minutes.'
-        Write-Say '3. An update may come first: about 45 minutes and a restart. Then start part 6 again.'
+        if ($rebuild) {
+            Write-Say "3. The node is brought to $($plan.target.solution), the version of the cluster, and to no newer one."
+            Write-Say '   This takes about 45 minutes and a restart. Then start part 6 again.'
+        }
+        else { Write-Say '3. An update may come first: about 45 minutes and a restart. Then start part 6 again.' }
+        if ($rebuild -and (Get-RegistrationState) -eq 'InProgress') {
+            Write-Note ('A registration is noted as still at work. Has this server restarted since? Then type yes, it goes on. ' +
+                'If not, press Enter, and wait until it has restarted.')
+        }
         if (-not (Confirm-Change 'Register this server now? Its name and network cannot be changed afterwards.')) {
             Write-Say 'Nothing was registered.'
             return
@@ -81,11 +96,17 @@ function Invoke-Part6 {
             "and send us its file and the folder $Folder.")
         return
     }
+    if ($rebuild -and -not (Test-RebuildDone $plan)) { return }
     Write-Ok "$env:COMPUTERNAME is registered with Azure Arc and connected."
     Write-Ok "It is in the resource group $($place.Group), $($place.Region), subscription $($place.Subscription)."
     Write-Head 'The checks once more, for the result file'
     $open = Show-Checks $plan
     Write-Head 'Part 6 is done. The node is registered with Azure Arc.'
+    if ($rebuild) {
+        if ($open -gt 0) { Write-Note "$open line(s) above need a look BEFORE Add-Server." }
+        Show-AddNode $plan
+        return
+    }
     if ($open -eq 0) { Write-Ok 'The node is ready for the deployment in the Azure portal.' }
     else { Write-Note "$open line(s) above need a look BEFORE the cluster is deployed. Please ask us when you cannot solve them." }
     Write-Say "Please send us these two files: $PortalFile and $ResultFile"

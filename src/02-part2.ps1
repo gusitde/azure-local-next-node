@@ -28,6 +28,9 @@ function Read-Plan {
     if ($vms.Count -gt 0) { $why += "it holds $($vms.Count) VM(s)" }
     $serial = "$((Get-CimInstance Win32_BIOS).SerialNumber)".Trim()
     if ($serial -eq "$($plan.old.serial)") { $why += 'it is the server on which part 1 was run' }
+    if ((Test-Rebuild $plan) -and $serial -ne "$($plan.saved.serial)") {
+        $why += "its service tag is $serial, and the settings were saved on $($plan.saved.serial)"
+    }
     if ($why.Count -gt 0) {
         throw "this server is not the new node, or it is not ready to be prepared: $($why -join '; '). Nothing was changed"
     }

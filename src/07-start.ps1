@@ -1,7 +1,7 @@
 #region START ==========================================================================================================
 # Starts the part that was asked for. Everything that is shown on the screen also goes into the log file.
 
-if ($Part -eq 0) {
+if ($Part -eq 0 -and -not $Save) {
     Write-Head 'AzLocal-NextNode: the six parts'
     Write-Rows @($Parts | Select-Object @{ n = 'Part'; e = { $_.No } }, @{ n = 'What it does'; e = { $_.Title } },
         @{ n = 'Runs on'; e = { $_.Where } })
@@ -16,7 +16,7 @@ if ($PSCommandPath -and $PSCommandPath -ne $own) { Copy-Item -LiteralPath $PSCom
 try { $null = Start-Transcript -Path (Join-Path $Folder "NextNode-$env:COMPUTERNAME.log") -Append } catch { $null = $_ }
 $failed = $false
 try {
-    Show-Part $Part
+    if ($Save) { Invoke-Save } else { Show-Part $Part }
     switch ($Part) {
         1 { Invoke-Part1 }
         2 { Invoke-Part2 }

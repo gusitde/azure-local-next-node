@@ -53,7 +53,7 @@ function Get-NetworkChecks($Plan, $Ports) {
 }
 
 # The memory, the drives, the devices and the firmware settings.
-function Get-HardwareChecks {
+function Get-HardwareChecks([bool]$Rebuild) {
     $memory = [long]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
     New-CheckLine 'Memory of 32 GB or more' ($memory -ge 31) "$memory GB" `
         'Azure Local needs 32 GB for itself. The memory of the VMs comes on top.'
@@ -78,9 +78,12 @@ function Get-HardwareChecks {
     # A cluster of one node takes one type of drive: all NVMe, or all SSD. Hard disks are not taken, and drives behind a RAID
     # controller neither.
     $types = @($drives | ForEach-Object { "$($_.Media) $($_.Bus)" } | Sort-Object -Unique)
-    New-CheckLine 'One type of flash drive' ($types.Count -eq 1 -and $types[0] -match '^SSD (NVMe|SAS|SATA)$') (Join-Names $types 'none') `
-        ('A cluster of one node takes one type of drive only, SSD or NVMe, no hard disks, and no drives behind a RAID controller. ' +
-            'Please ask us before you go on.')
+    $one = $types.Count -eq 1 -and $types[0] -match '^SSD (NVMe|SAS|SATA)$'
+    if (-not $Rebuild) {
+        New-CheckLine 'One type of flash drive' $one (Join-Names $types 'none') `
+            ('A cluster of one node takes one type of drive only, SSD or NVMe, no hard disks, and no drives behind a RAID controller. ' +
+                'Please ask us before you go on.')
+    }
 
     $broken = @(Get-PnpDevice -Status Error @Quiet | Select-Object -First 3 | ForEach-Object { "$($_.FriendlyName)" })
     New-CheckLine 'All devices have a driver' ($broken.Count -eq 0) (Join-Names $broken 'yes') `
@@ -116,7 +119,8 @@ function Write-ResultFile($Plan, $Lines, $Ports) {
 function Show-Checks($Plan) {
     $ports = @(Get-PortList)
     Write-Say 'Reading. This takes about a minute ...'
-    $lines = @(Get-NetworkChecks $Plan $ports) + @(Get-HardwareChecks)
+    $lines = @(Get-NetworkChecks $Plan $ports) + @(Get-HardwareChecks (Test-Rebuild $Plan))
+    if (Test-Rebuild $Plan) { $lines += @(Get-RebuildChecks $Plan) }
     foreach ($line in $lines) {
         if ($line.Good) { Write-Host ('  OK     {0,-32} {1}' -f $line.What, $line.Found) -ForegroundColor Green; continue }
         Write-Host ('  CHECK  {0,-32} {1}' -f $line.What, $line.Found) -ForegroundColor Yellow

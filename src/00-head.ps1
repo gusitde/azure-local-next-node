@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 #Requires -RunAsAdministrator
 <#
-  AzLocal-NextNode.ps1                                                           version 1.0.0, 22 December 2026
+  AzLocal-NextNode.ps1                                                           version 1.1.0, 30 December 2026
 
   WHAT IT IS FOR
   You run an Azure Local cluster. Another server, with a fresh installation of Azure Local, becomes the first node of
@@ -22,11 +22,15 @@
       5     the new node                  checks that the node is ready for Azure            no
       6     the new node                  registers the node with Azure Arc                  yes, in Azure
 
+  A NODE THAT IS INSTALLED AGAIN and goes back into the CURRENT cluster: start the script with -Save on that server before
+  the installation, and copy the folder to a node of the cluster. Part 1 finds the saved settings and does the rest.
+
   HOW TO START A PART (in PowerShell as Administrator; the number at the end is the part)
       powershell -ExecutionPolicy Bypass -File C:\AzLocal\AzLocal-NextNode.ps1 -Part 1
   Without a number, the script shows the list of the parts and does nothing else.
 
   THE FILES, all in C:\AzLocal
+      NextNode-Saved.json          only with -Save: the settings of a node before it is installed again
       NextNode-Plan.json           the plan: part 1 writes it, parts 2 to 6 read it
       NextNode-Portal-Values.txt   what you enter in the Azure portal
       NextNode-Result.txt          what parts 5 and 6 found on the new node
@@ -35,7 +39,8 @@
 #>
 param(
     [ValidateRange(0, 6)][int]$Part = 0,      # the part that is started; 0 shows the list
-    [string]$Folder = 'C:\AzLocal'            # where the plan and the log files lie
+    [string]$Folder = 'C:\AzLocal',           # where the plan and the log files lie
+    [switch]$Save                             # on a server that is installed again: save its settings first
 )
 
 #region SETTINGS AND HELPERS ==========================================================================================
